@@ -60,14 +60,11 @@ from google.protobuf.compiler import plugin_pb2 as plugin
 from google.protobuf.descriptor_pb2 import FileDescriptorProto
 from google.protobuf.descriptor_pb2 import DescriptorProto
 from google.protobuf.descriptor_pb2 import FieldDescriptorProto
-from jinja2 import FileSystemLoader, Environment
+from jinja2 import Environment, PackageLoader
 
 DEBUG_READ_PB = False
 
-SCRIPT_DIR = Path(__file__).parent
-ROOT_DIR = SCRIPT_DIR.parents[4]
-
-jinja_template_loader = FileSystemLoader(searchpath=SCRIPT_DIR / "templates")
+jinja_template_loader = PackageLoader("templates_package")
 jinja_template_env = Environment(
     loader=jinja_template_loader,
     trim_blocks=True,
@@ -344,11 +341,11 @@ def process_file(proto_file: FileDescriptorProto,
     ]
     proto_name = Path(proto_file.name).stem
     for item in [
-            dict(tpl="metrics_atoms.c.j2", ext='c'),
-            dict(tpl="metrics_atoms.h.j2", ext='h')
+        {"tpl":"metrics_atoms.c.j2", "ext":'c'},
+        {"tpl":"metrics_atoms.h.j2", "ext":'h'},
     ]:
         tm = jinja_template_env.get_template(item["tpl"])
-        tm_env = dict(env=VendorAtomEnv)
+        tm_env = {"env":VendorAtomEnv}
         rendered = tm.render(**tm_env)
         file = response.file.add()
         file_path = pkg.split('/')
