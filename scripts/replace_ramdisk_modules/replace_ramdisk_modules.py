@@ -22,6 +22,7 @@ initramfs image, and repacks the ramdisk.
 
 import argparse
 import enum
+import itertools
 import logging
 import os
 import pathlib
@@ -33,6 +34,13 @@ logger = logging.getLogger(__name__)
 
 _ANDROID_RAMDISK_DIR = "android_ramdisk"
 _KERNEL_RAMDISK_DIR = "kernel_ramdisk"
+
+_KNOWN_MODULES_FILES = [
+    "modules.alias",
+    "modules.dep",
+    "modules.softdep",
+    "modules.devname",
+]
 
 def _parse_args():
     """Parse command-line options."""
@@ -53,6 +61,10 @@ def _parse_args():
         '--output-ramdisk',
         help='filename of repacked ramdisk',
         required=True)
+    parser.add_argument(
+        '--override-modules-load',
+        help='replace the modules.load file in ramdisk with an override',
+        required=False)
 
     return parser.parse_args()
 
@@ -166,10 +178,28 @@ class RamdiskImage:
                 modules_file.write(f"{module}\n")
 
 
-def _replace_modules(dest_ramdisk, src_ramdisk):
+def _replace_modules(dest_ramdisk, src_ramdisk, override_modules_load):
     """Replace any modules in dest_ramdisk with modules from src_ramdisk"""
     src_dir = pathlib.Path(src_ramdisk.ramdisk_dir)
     dest_dir = os.path.join(dest_ramdisk.ramdisk_dir, "lib/modules")
+
+    # Replace the modules.load file with a new one if the caller gave it
+    if override_modules_load:
+        dest_modules_load = os.path.join(dest_dir, "modules.load")
+        shutil.copy(override_modules_load, dest_modules_load)
+
+        # Update the dependency and alias files as well
+        for (dir_path, subdirs, files) in os.walk(src_dir):
+            for file in files:
+                if file == "modules.load":
+                    raise RuntimeError(
+                        "Unexpected modules.load in kernel build")
+
+                if file in _KNOWN_MODULES_FILES:
+                    src_file = os.path.join(dir_path, file)
+                    dest_file = os.path.join(dest_dir, file)
+                    shutil.copy(src_file, dest_file)
+
     updated_modules = []
     for module in dest_ramdisk.get_modules():
         dest_module = os.path.join(dest_dir, module)
@@ -177,12 +207,21 @@ def _replace_modules(dest_ramdisk, src_ramdisk):
         if len(matches) > 1:
             raise RuntimeError(
                 f"Found multiple candidates for module {module}")
+
+        # Ramdisks produced by Android have all the modules under /lib/modules
+        dest_base_module = os.path.join(dest_dir, os.path.basename(module))
+        if os.path.exists(dest_base_module):
+            os.remove(dest_base_module)
+
         if len(matches) == 0:
             logger.warning(
                 "Could not find module %s, deleting this module.",
                 module)
-            os.remove(dest_module)
+            if os.path.exists(dest_module):
+                os.remove(dest_module)
             continue
+
+        os.makedirs(os.path.dirname(dest_module), exist_ok=True)
         shutil.copy(matches[0], dest_module)
         updated_modules.append(module)
 
@@ -203,7 +242,7 @@ def main():
         kernel_ramdisk = RamdiskImage(
             args.kernel_ramdisk, os.path.join(tempdir, _KERNEL_RAMDISK_DIR),
             allow_dir=True)
-        _replace_modules(android_ramdisk, kernel_ramdisk)
+        _replace_modules(android_ramdisk, kernel_ramdisk, args.override_modules_load)
         android_ramdisk.repack(args.output_ramdisk)
 
 
