@@ -67,12 +67,6 @@ def _parse_args():
         required=False,
     )
     parser.add_argument(
-        "--check-modules-order",
-        action="store_true",
-        help="check all the modules.order.* files and "
-        "discard modules not found in them",
-    )
-    parser.add_argument(
         "--extra-modules-order",
         action="append",
         help="names of additional modules.order.* files to check",
@@ -208,27 +202,10 @@ class RamdiskImage:
                 modules_file.write(f"{module}\n")
 
 
-def _load_modules_order(src_dir, extra_modules_order):
-    # Concatenate all the modules.order.* files because out-of-tree
-    # modules get their own order file separate from the one for
-    # the kernel build
-    full_modules_order = set()
-    for dir_path, subdirs, files in os.walk(src_dir):
-        for file in files:
-            if file == "modules.order" or file in extra_modules_order:
-                modules_order_path = os.path.join(dir_path, file)
-                with open(modules_order_path, "r", encoding="utf-8") as modules_order:
-                    for line in modules_order:
-                        full_modules_order.add(line.strip())
-
-    return full_modules_order
-
-
 def _replace_modules(
     dest_ramdisk,
     src_ramdisk,
     override_modules_load,
-    check_modules_order,
     extra_modules_order,
 ):
     """Replace any modules in dest_ramdisk with modules from src_ramdisk"""
@@ -251,9 +228,6 @@ def _replace_modules(
                     dest_file = os.path.join(dest_dir, file)
                     shutil.copy(src_file, dest_file)
 
-    if check_modules_order:
-        modules_order = _load_modules_order(src_dir, extra_modules_order)
-
     updated_modules = []
     for module in dest_ramdisk.get_modules():
         dest_module = os.path.join(dest_dir, module)
@@ -268,14 +242,6 @@ def _replace_modules(
 
         if len(matches) == 0:
             logger.warning("Could not find module %s, deleting this module.", module)
-            if os.path.exists(dest_module):
-                os.remove(dest_module)
-            continue
-
-        if check_modules_order and module not in modules_order:
-            logger.warning(
-                "Module %s not in modules.order, deleting this module.", module
-            )
             if os.path.exists(dest_module):
                 os.remove(dest_module)
             continue
@@ -309,7 +275,6 @@ def main():
             android_ramdisk,
             kernel_ramdisk,
             args.override_modules_load,
-            args.check_modules_order,
             args.extra_modules_order,
         )
         android_ramdisk.repack(args.output_ramdisk)
