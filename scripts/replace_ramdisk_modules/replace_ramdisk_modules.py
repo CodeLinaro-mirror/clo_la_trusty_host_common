@@ -297,12 +297,12 @@ def main():
         os.mkdir(kernel_ramdisk)
         android_ramdisk = RamdiskImage(
             args.android_ramdisk,
-            os.path.join(tempdir, _ANDROID_RAMDISK_DIR),
+            android_ramdisk,
             allow_dir=False,
         )
         kernel_ramdisk = RamdiskImage(
             args.kernel_ramdisk,
-            os.path.join(tempdir, _KERNEL_RAMDISK_DIR),
+            kernel_ramdisk,
             allow_dir=True,
         )
         _replace_modules(
