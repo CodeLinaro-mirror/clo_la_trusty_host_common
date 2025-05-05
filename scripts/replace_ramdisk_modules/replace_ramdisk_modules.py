@@ -34,6 +34,12 @@ logger = logging.getLogger(__name__)
 
 _ANDROID_RAMDISK_DIR = "android_ramdisk"
 _KERNEL_RAMDISK_DIR = "kernel_ramdisk"
+# An arbitrary kernel version to pass to depmod.
+_KERNEL_VERSION = "0.0"
+# A path where depmod will search for modules to process.
+_DEPMOD_SEARCH_PATH = os.path.join("lib/modules", _KERNEL_VERSION)
+# The absolute path where Android looks for modules.
+_ANDROID_MODULES_ABS_PATH = "/lib/modules"
 
 _KNOWN_MODULES_FILES = [
     "modules.alias",
@@ -48,6 +54,8 @@ def _parse_args():
     parser = argparse.ArgumentParser(
         description="Repacks ramdisk image with modules from --kernel-ramdisk",
     )
+
+    parser.add_argument("--depmod", help="path to the depmod binary", required=True)
 
     parser.add_argument(
         "--android-ramdisk", help="filename of input android ramdisk", required=True
@@ -202,64 +210,97 @@ class RamdiskImage:
                 modules_file.write(f"{module}\n")
 
 
+def _replace_path(filename, old_path, new_path):
+    with open(filename, "r") as file:
+        content = file.read()
+
+    content = content.replace(old_path, new_path)
+
+    with open(filename, "w") as file:
+        file.write(content)
+
+
 def _replace_modules(
+    depmod,
     dest_ramdisk,
     src_ramdisk,
     override_modules_load,
     extra_modules_order,
 ):
+    # A temporary place to put modules. Written into the .dep file and rewritten later.
+    temp_subpath = "temp_subpath"
     """Replace any modules in dest_ramdisk with modules from src_ramdisk"""
     src_dir = pathlib.Path(src_ramdisk.ramdisk_dir)
-    dest_dir = os.path.join(dest_ramdisk.ramdisk_dir, "lib/modules")
+    with tempfile.TemporaryDirectory() as temp_dir:
+        dest_dir = os.path.join(temp_dir, _DEPMOD_SEARCH_PATH, temp_subpath)
 
-    # Replace the modules.load file with a new one if the caller gave it
-    if override_modules_load:
-        dest_modules_load = os.path.join(dest_dir, "modules.load")
-        shutil.copy(override_modules_load, dest_modules_load)
+        # Replace the modules.load file with a new one if the caller gave it
+        if override_modules_load:
+            dest_modules_load = os.path.join(
+                dest_ramdisk.ramdisk_dir, "lib/modules", "modules.load"
+            )
+            shutil.copy(override_modules_load, dest_modules_load)
 
-        # Update the dependency and alias files as well
-        for dir_path, subdirs, files in os.walk(src_dir):
-            for file in files:
-                if file == "modules.load":
-                    raise RuntimeError("Unexpected modules.load in kernel build")
+            # Check if there is already a modules.load file
+            matches = list(src_dir.glob("**/modules.load"))
+            if len(matches) > 1:
+                raise RuntimeError("Unexpected modules.load in kernel build")
 
-                if file in _KNOWN_MODULES_FILES:
-                    src_file = os.path.join(dir_path, file)
-                    dest_file = os.path.join(dest_dir, file)
-                    shutil.copy(src_file, dest_file)
+        updated_modules = []
+        for module in dest_ramdisk.get_modules():
+            dest_module = os.path.join(dest_dir, module)
+            matches = list(src_dir.glob(f"**/{module}"))
+            if len(matches) > 1:
+                raise RuntimeError(f"Found multiple candidates for module {module}")
 
-    updated_modules = []
-    for module in dest_ramdisk.get_modules():
-        dest_module = os.path.join(dest_dir, module)
-        matches = list(src_dir.glob(f"**/{module}"))
-        if len(matches) > 1:
-            raise RuntimeError(f"Found multiple candidates for module {module}")
+            # Ramdisks produced by Android have all the modules under /lib/modules
+            dest_base_module = os.path.join(dest_dir, os.path.basename(module))
+            if os.path.exists(dest_base_module):
+                os.remove(dest_base_module)
 
-        # Ramdisks produced by Android have all the modules under /lib/modules
-        dest_base_module = os.path.join(dest_dir, os.path.basename(module))
-        if os.path.exists(dest_base_module):
-            os.remove(dest_base_module)
+            if len(matches) == 0:
+                logger.warning(
+                    "Could not find module %s, deleting this module.", module
+                )
+                if os.path.exists(dest_module):
+                    os.remove(dest_module)
+                continue
 
-        if len(matches) == 0:
-            logger.warning("Could not find module %s, deleting this module.", module)
-            if os.path.exists(dest_module):
-                os.remove(dest_module)
-            continue
+            os.makedirs(os.path.dirname(dest_module), exist_ok=True)
+            shutil.copy(matches[0], dest_module)
+            updated_modules.append(module)
 
-        os.makedirs(os.path.dirname(dest_module), exist_ok=True)
-        shutil.copy(matches[0], dest_module)
-        updated_modules.append(module)
+        depmod_result = subprocess.run(
+            [depmod, "--basedir", temp_dir, _KERNEL_VERSION],
+            check=True,
+            capture_output=True,
+        )
 
-    dest_ramdisk.write_modules(updated_modules)
+        # Depmod emits `temp_subpath/foo.ko: temp_subpath/bar.ko`,
+        # we rewrite it as `/lib/modules/foo.ko: /lib/modules/bar.ko`,
+        # which is what Android expects.
+        _replace_path(
+            os.path.join(temp_dir, _DEPMOD_SEARCH_PATH, "modules.dep"),
+            temp_subpath,
+            _ANDROID_MODULES_ABS_PATH,
+        )
+
+        # Copy the depmod output files over to the destination ramdisk.
+        for file in _KNOWN_MODULES_FILES:
+            src_file = os.path.join(temp_dir, _DEPMOD_SEARCH_PATH, file)
+            dest_file = os.path.join(dest_ramdisk.ramdisk_dir, "lib/modules", file)
+            shutil.copy(src_file, dest_file)
+
+        dest_ramdisk.write_modules(updated_modules)
 
 
 def main():
     """Parse arguments and repack ramdisk image."""
     args = _parse_args()
-    with tempfile.TemporaryDirectory() as tempdir:
-        android_ramdisk = os.path.join(tempdir, _ANDROID_RAMDISK_DIR)
+    with tempfile.TemporaryDirectory() as temp_dir:
+        android_ramdisk = os.path.join(temp_dir, _ANDROID_RAMDISK_DIR)
         os.mkdir(android_ramdisk)
-        kernel_ramdisk = os.path.join(tempdir, _KERNEL_RAMDISK_DIR)
+        kernel_ramdisk = os.path.join(temp_dir, _KERNEL_RAMDISK_DIR)
         os.mkdir(kernel_ramdisk)
         android_ramdisk = RamdiskImage(
             args.android_ramdisk,
@@ -272,6 +313,7 @@ def main():
             allow_dir=True,
         )
         _replace_modules(
+            args.depmod,
             android_ramdisk,
             kernel_ramdisk,
             args.override_modules_load,
