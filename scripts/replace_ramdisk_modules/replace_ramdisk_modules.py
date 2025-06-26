@@ -232,7 +232,8 @@ def _replace_modules(
     """Replace any modules in dest_ramdisk with modules from src_ramdisk"""
     src_dir = pathlib.Path(src_ramdisk.ramdisk_dir)
     with tempfile.TemporaryDirectory() as temp_dir:
-        dest_dir = os.path.join(temp_dir, _DEPMOD_SEARCH_PATH, temp_subpath)
+        dest_mod_dir = os.path.join(dest_ramdisk.ramdisk_dir, "lib/modules")
+        temp_mod_dir = os.path.join(temp_dir, _DEPMOD_SEARCH_PATH, temp_subpath)
 
         # Replace the modules.load file with a new one if the caller gave it
         if override_modules_load:
@@ -248,16 +249,17 @@ def _replace_modules(
 
         updated_modules = []
         for module in dest_ramdisk.get_modules():
-            dest_module = os.path.join(dest_dir, module)
             matches = list(src_dir.glob(f"**/{module}"))
             if len(matches) > 1:
                 raise RuntimeError(f"Found multiple candidates for module {module}")
 
             # Ramdisks produced by Android have all the modules under /lib/modules
-            dest_base_module = os.path.join(dest_dir, os.path.basename(module))
+            dest_base_module = os.path.join(dest_mod_dir, os.path.basename(module))
             if os.path.exists(dest_base_module):
                 os.remove(dest_base_module)
 
+            dest_module = os.path.join(dest_mod_dir, module)
+            temp_module = os.path.join(temp_mod_dir, module)
             if len(matches) == 0:
                 logger.warning(
                     "Could not find module %s, deleting this module.", module
@@ -266,8 +268,13 @@ def _replace_modules(
                     os.remove(dest_module)
                 continue
 
-            os.makedirs(os.path.dirname(dest_module), exist_ok=True)
+            os.makedirs(os.path.dirname(temp_module), exist_ok=True)
+
+            # Copy for the destination ramdisk
             shutil.copy(matches[0], dest_module)
+            # Copy for depmod to generate modules.dep
+            shutil.copy(matches[0], temp_module)
+
             updated_modules.append(module)
 
         depmod_result = subprocess.run(
