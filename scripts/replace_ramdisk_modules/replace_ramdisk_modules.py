@@ -79,6 +79,14 @@ def _parse_args():
         action="append",
         help="names of additional modules.order.* files to check",
     )
+    parser.add_argument(
+        "--use-ramdisk-nodelist",
+        help="replace the modules.load file in ramdisk with an override",
+        required=False,
+        nargs="?",
+        const="",
+        default="",
+    )
 
     return parser.parse_args()
 
@@ -165,7 +173,7 @@ class RamdiskImage:
         else:
             raise RuntimeError("Failed to decompress ramdisk.")
 
-    def repack(self, out_ramdisk_file):
+    def repack(self, out_ramdisk_file, ramdisk_nodelist):
         """Repacks a ramdisk from self._ramdisk_dir.
 
         Args:
@@ -177,8 +185,15 @@ class RamdiskImage:
 
         print("Repacking ramdisk, which might take a few seconds ...")
 
+        mkbootfs_cmd = ["mkbootfs", self._ramdisk_dir]
+
+        if ramdisk_nodelist.strip():
+            node_list_path = os.path.join(self._ramdisk_dir, ramdisk_nodelist)
+            mkbootfs_cmd.append("-n")
+            mkbootfs_cmd.append(node_list_path)
+
         mkbootfs_result = subprocess.run(
-            ["mkbootfs", self._ramdisk_dir], check=True, capture_output=True
+            mkbootfs_cmd, check=True, capture_output=True
         )
 
         with open(out_ramdisk_file, "wb") as output_fd:
@@ -326,7 +341,7 @@ def main():
             args.override_modules_load,
             args.extra_modules_order,
         )
-        android_ramdisk.repack(args.output_ramdisk)
+        android_ramdisk.repack(args.output_ramdisk, args.use_ramdisk_nodelist)
 
 
 if __name__ == "__main__":
