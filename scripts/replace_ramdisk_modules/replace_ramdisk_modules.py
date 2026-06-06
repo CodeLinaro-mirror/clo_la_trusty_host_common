@@ -75,9 +75,19 @@ def _parse_args():
         required=False,
     )
     parser.add_argument(
-        "--extra-modules-order",
+        "--optional-module",
         action="append",
-        help="names of additional modules.order.* files to check",
+        help="module to include in repacked ramdisk but not in modules.load",
+        default=[],
+        required=False,
+    )
+    parser.add_argument(
+        "--use-ramdisk-nodelist",
+        help="replace the modules.load file in ramdisk with an override",
+        required=False,
+        nargs="?",
+        const="",
+        default="",
     )
 
     return parser.parse_args()
@@ -165,7 +175,7 @@ class RamdiskImage:
         else:
             raise RuntimeError("Failed to decompress ramdisk.")
 
-    def repack(self, out_ramdisk_file):
+    def repack(self, out_ramdisk_file, ramdisk_nodelist):
         """Repacks a ramdisk from self._ramdisk_dir.
 
         Args:
@@ -177,8 +187,15 @@ class RamdiskImage:
 
         print("Repacking ramdisk, which might take a few seconds ...")
 
+        mkbootfs_cmd = ["mkbootfs", self._ramdisk_dir]
+
+        if ramdisk_nodelist.strip():
+            node_list_path = os.path.join(self._ramdisk_dir, ramdisk_nodelist)
+            mkbootfs_cmd.append("-n")
+            mkbootfs_cmd.append(node_list_path)
+
         mkbootfs_result = subprocess.run(
-            ["mkbootfs", self._ramdisk_dir], check=True, capture_output=True
+            mkbootfs_cmd, check=True, capture_output=True
         )
 
         with open(out_ramdisk_file, "wb") as output_fd:
@@ -196,17 +213,28 @@ class RamdiskImage:
         """Returns the internal ramdisk dir."""
         return self._ramdisk_dir
 
-    def get_modules(self):
+    def get_modules(self, optional_modules: list[str] | None = None):
         """Returns the list of modules used in this ramdisk."""
         modules_file_path = os.path.join(self._ramdisk_dir, "lib/modules/modules.load")
         with open(modules_file_path, "r", encoding="utf-8") as modules_file:
-            return [line.strip() for line in modules_file]
+            modules = [line.strip() for line in modules_file]
 
-    def write_modules(self, modules):
-        """Writes the list of modules used in this ramdisk."""
+        if optional_modules:
+            modules += optional_modules
+
+        # dict.fromkeys() removes duplicates but preserves the order
+        return list(dict.fromkeys(modules))
+
+
+    def write_modules(self, modules, optional_modules: list[str] | None = None):
+        """Writes the list of modules used in this ramdisk.
+           Optional modules are kept out of modules.load.
+        """
         modules_file_path = os.path.join(self._ramdisk_dir, "lib/modules/modules.load")
         with open(modules_file_path, "w", encoding="utf-8") as modules_file:
             for module in modules:
+                if optional_modules and module in optional_modules:
+                    continue
                 modules_file.write(f"{module}\n")
 
 
@@ -225,7 +253,7 @@ def _replace_modules(
     dest_ramdisk,
     src_ramdisk,
     override_modules_load,
-    extra_modules_order,
+    optional_modules,
 ):
     # A temporary place to put modules. Written into the .dep file and rewritten later.
     temp_subpath = "temp_subpath"
@@ -248,7 +276,7 @@ def _replace_modules(
                 raise RuntimeError("Unexpected modules.load in kernel build")
 
         updated_modules = []
-        for module in dest_ramdisk.get_modules():
+        for module in dest_ramdisk.get_modules(optional_modules):
             matches = list(src_dir.glob(f"**/{module}"))
             if len(matches) > 1:
                 raise RuntimeError(f"Found multiple candidates for module {module}")
@@ -298,7 +326,7 @@ def _replace_modules(
             dest_file = os.path.join(dest_ramdisk.ramdisk_dir, "lib/modules", file)
             shutil.copy(src_file, dest_file)
 
-        dest_ramdisk.write_modules(updated_modules)
+        dest_ramdisk.write_modules(updated_modules, optional_modules)
 
 
 def main():
@@ -324,9 +352,9 @@ def main():
             android_ramdisk,
             kernel_ramdisk,
             args.override_modules_load,
-            args.extra_modules_order,
+            args.optional_module,
         )
-        android_ramdisk.repack(args.output_ramdisk)
+        android_ramdisk.repack(args.output_ramdisk, args.use_ramdisk_nodelist)
 
 
 if __name__ == "__main__":
